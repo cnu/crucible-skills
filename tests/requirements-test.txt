@@ -1,0 +1,13 @@
+# Test dependencies for Phase 3 load testing
+
+# Database connectivity
+asyncpg>=0.28.0
+
+# HTTP client for API load tests (if needed)
+aiohttp>=3.8.0
+
+# Statistical analysis
+numpy>=1.24.0
+
+# Progress bars (optional)
+tqdm>=4.65.0
