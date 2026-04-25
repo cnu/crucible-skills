@@ -224,6 +224,7 @@ services:
     volumes:
       - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
       - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+      - ./monitoring/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml
       - grafana_data:/var/lib/grafana
     ports:
       - "3000:3000"
