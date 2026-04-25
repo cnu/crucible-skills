@@ -1,0 +1,343 @@
+---
+// StickyNewsletter.astro
+// Desktop-only sticky sidebar newsletter component
+// Shows after scrolling 30% of article, two variants (minimal/expanded)
+
+interface Props {
+  variant?: 'minimal' | 'expanded';
+  position?: 'left' | 'right';
+}
+
+const { variant = 'expanded', position = 'right' } = Astro.props;
+---
+
+<div 
+  id="sticky-newsletter" 
+  class={`sticky-newsletter sticky-newsletter--${variant} sticky-newsletter--${position}`}
+  data-variant={variant}
+  data-position={position}
+>
+  <div class="sticky-newsletter__container">
+    {variant === 'minimal' ? (
+      <div class="sticky-newsletter__minimal">
+        <button 
+          class="sticky-newsletter__expand-btn" 
+          aria-label="Expand newsletter signup"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+            <polyline points="22,6 12,13 2,6"></polyline>
+          </svg>
+          <span>Get updates</span>
+        </button>
+      </div>
+    ) : (
+      <div class="sticky-newsletter__expanded">
+        <button 
+          class="sticky-newsletter__minimize-btn" 
+          aria-label="Minimize newsletter"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+        
+        <div class="sticky-newsletter__content">
+          <h3 class="sticky-newsletter__title">Enjoying this article?</h3>
+          <p class="sticky-newsletter__description">
+            Get weekly insights on building profitable SaaS businesses delivered to your inbox.
+          </p>
+          
+          <form 
+            class="sticky-newsletter__form"
+            action="https://buttondown.email/api/emails/embed-subscribe/cnu"
+            method="post"
+            target="_blank"
+          >
+            <input 
+              type="email" 
+              name="email"
+              placeholder="your@email.com"
+              required
+              class="sticky-newsletter__input"
+            />
+            <input type="hidden" name="tag" value="sticky-sidebar" />
+            <button type="submit" class="sticky-newsletter__submit">
+              Subscribe
+            </button>
+          </form>
+          
+          <p class="sticky-newsletter__disclaimer">
+            No spam. Unsubscribe anytime.
+          </p>
+        </div>
+      </div>
+    )}
+  </div>
+</div>
+
+<script define:vars={{ variant, position }}>
+  // PostHog tracking integration
+  const initStickyNewsletter = () => {
+    const stickyEl = document.getElementById('sticky-newsletter');
+    if (!stickyEl) return;
+    
+    // Only show on desktop (>=1024px)
+    const isDesktop = window.innerWidth >= 1024;
+    if (!isDesktop) {
+      stickyEl.style.display = 'none';
+      return;
+    }
+    
+    // Track impression
+    if (typeof posthog !== 'undefined') {
+      posthog.capture('newsletter_sticky_impression', {
+        variant: variant,
+        position: position
+      });
+    }
+    
+    // Show after 30% scroll
+    let hasShown = false;
+    const checkScroll = () => {
+      if (hasShown) return;
+      
+      const scrollPercent = (window.scrollY / (document.body.scrollHeight - window.innerHeight)) * 100;
+      if (scrollPercent >= 30) {
+        stickyEl.classList.add('sticky-newsletter--visible');
+        hasShown = true;
+        
+        // Track visibility
+        if (typeof posthog !== 'undefined') {
+          posthog.capture('newsletter_sticky_visible', {
+            variant: variant,
+            position: position,
+            scroll_percent: Math.round(scrollPercent)
+          });
+        }
+      }
+    };
+    
+    window.addEventListener('scroll', checkScroll, { passive: true });
+    checkScroll(); // Check immediately in case already scrolled
+    
+    // Handle minimize/expand
+    const minimizeBtn = stickyEl.querySelector('.sticky-newsletter__minimize-btn');
+    const expandBtn = stickyEl.querySelector('.sticky-newsletter__expand-btn');
+    
+    if (minimizeBtn) {
+      minimizeBtn.addEventListener('click', () => {
+        stickyEl.classList.remove('sticky-newsletter--visible');
+        stickyEl.classList.add('sticky-newsletter--minimized');
+        
+        // Track minimize
+        if (typeof posthog !== 'undefined') {
+          posthog.capture('newsletter_sticky_minimize', {
+            variant: variant,
+            position: position
+          });
+        }
+        
+        // Show minimal variant after minimize
+        setTimeout(() => {
+          stickyEl.setAttribute('data-variant', 'minimal');
+          stickyEl.classList.remove('sticky-newsletter--expanded');
+          stickyEl.classList.add('sticky-newsletter--minimal');
+          stickyEl.classList.add('sticky-newsletter--visible');
+        }, 300);
+      });
+    }
+    
+    if (expandBtn) {
+      expandBtn.addEventListener('click', () => {
+        stickyEl.setAttribute('data-variant', 'expanded');
+        stickyEl.classList.remove('sticky-newsletter--minimal');
+        stickyEl.classList.add('sticky-newsletter--expanded');
+        
+        // Track expand
+        if (typeof posthog !== 'undefined') {
+          posthog.capture('newsletter_sticky_expand', {
+            variant: variant,
+            position: position
+          });
+        }
+      });
+    }
+    
+    // Form submission tracking
+    const form = stickyEl.querySelector('.sticky-newsletter__form');
+    if (form) {
+      form.addEventListener('submit', () => {
+        if (typeof posthog !== 'undefined') {
+          posthog.capture('newsletter_sticky_submit', {
+            variant: variant,
+            position: position
+          });
+        }
+      });
+    }
+  };
+  
+  // Initialize on DOM ready
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initStickyNewsletter);
+  } else {
+    initStickyNewsletter();
+  }
+</script>
+
+<style>
+  .sticky-newsletter {
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 100;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.3s ease, visibility 0.3s ease, transform 0.3s ease;
+  }
+  
+  .sticky-newsletter--right {
+    right: 20px;
+  }
+  
+  .sticky-newsletter--left {
+    left: 20px;
+  }
+  
+  .sticky-newsletter--visible {
+    opacity: 1;
+    visibility: visible;
+  }
+  
+  .sticky-newsletter--minimized {
+    transform: translateY(-50%) scale(0.9);
+  }
+  
+  .sticky-newsletter__container {
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+    overflow: hidden;
+    max-width: 280px;
+  }
+  
+  /* Minimal variant */
+  .sticky-newsletter--minimal .sticky-newsletter__container {
+    padding: 0;
+  }
+  
+  .sticky-newsletter__minimal {
+    padding: 0;
+  }
+  
+  .sticky-newsletter__expand-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  
+  .sticky-newsletter__expand-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+  }
+  
+  /* Expanded variant */
+  .sticky-newsletter__expanded {
+    position: relative;
+    padding: 24px;
+  }
+  
+  .sticky-newsletter__minimize-btn {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    background: none;
+    border: none;
+    color: #999;
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 4px;
+    transition: color 0.2s ease, background 0.2s ease;
+  }
+  
+  .sticky-newsletter__minimize-btn:hover {
+    color: #666;
+    background: #f5f5f5;
+  }
+  
+  .sticky-newsletter__title {
+    margin: 0 0 12px 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: #1a1a1a;
+    line-height: 1.3;
+  }
+  
+  .sticky-newsletter__description {
+    margin: 0 0 16px 0;
+    font-size: 14px;
+    color: #666;
+    line-height: 1.5;
+  }
+  
+  .sticky-newsletter__form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  
+  .sticky-newsletter__input {
+    padding: 12px 16px;
+    border: 2px solid #e0e0e0;
+    border-radius: 8px;
+    font-size: 14px;
+    transition: border-color 0.2s ease;
+  }
+  
+  .sticky-newsletter__input:focus {
+    outline: none;
+    border-color: #667eea;
+  }
+  
+  .sticky-newsletter__submit {
+    padding: 12px 16px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  
+  .sticky-newsletter__submit:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+  }
+  
+  .sticky-newsletter__disclaimer {
+    margin: 12px 0 0 0;
+    font-size: 12px;
+    color: #999;
+    text-align: center;
+  }
+  
+  /* Hide on mobile */
+  @media (max-width: 1023px) {
+    .sticky-newsletter {
+      display: none !important;
+    }
+  }
+</style>

@@ -1,0 +1,271 @@
+---
+// TopicCluster.astro
+// Fixed right sidebar showing related posts by primary tag
+
+interface Post {
+  title: string;
+  slug: string;
+  date: string;
+  excerpt: string;
+}
+
+interface Props {
+  currentPostSlug: string;
+  primaryTag: string;
+  posts?: Post[];
+}
+
+// Default posts for demo/fallback
+const defaultPosts: Post[] = [
+  {
+    title: "Building DomainCal: From Side Project to $5K MRR",
+    slug: "building-domaincal-side-project",
+    date: "2026-01-15",
+    excerpt: "How I turned a simple domain expiration tracker into a profitable SaaS business."
+  },
+  {
+    title: "SaaS Pricing Strategies That Actually Work",
+    slug: "saas-pricing-strategies",
+    date: "2026-01-08",
+    excerpt: "Lessons learned from testing 4 different pricing models over 2 years."
+  },
+  {
+    title: "The Indie Hacker Tech Stack for 2026",
+    slug: "indie-hacker-tech-stack-2026",
+    date: "2025-12-28",
+    excerpt: "My recommended tools for building profitable side projects without breaking the bank."
+  },
+  {
+    title: "How I Handle 10K Concurrent Users on a Budget",
+    slug: "handle-10k-concurrent-users",
+    date: "2025-12-15",
+    excerpt: "Architecture decisions that let me scale without hiring a devops team."
+  },
+  {
+    title: "Domain Management Best Practices",
+    slug: "domain-management-best-practices",
+    date: "2025-12-01",
+    excerpt: "Tips for keeping your domain portfolio organized and secure."
+  }
+];
+
+const { currentPostSlug, primaryTag, posts = defaultPosts } = Astro.props;
+
+// Filter out current post and limit to 5 posts
+const relatedPosts = posts
+  .filter(post => post.slug !== currentPostSlug)
+  .slice(0, 5);
+
+const totalPosts = posts.length;
+---
+
+<div class="topic-cluster" data-primary-tag={primaryTag}>
+  <div class="topic-cluster__container">
+    <div class="topic-cluster__header">
+      <span class="topic-cluster__label">More on</span>
+      <span class="topic-cluster__tag">{primaryTag}</span>
+    </div>
+    
+    <ul class="topic-cluster__list">
+      {relatedPosts.map((post) => (
+        <li class="topic-cluster__item">
+          <a 
+            href={`/blog/${post.slug}`} 
+            class="topic-cluster__link"
+            data-post-slug={post.slug}
+          >
+            <span class="topic-cluster__post-title">{post.title}</span>
+            <time class="topic-cluster__post-date" datetime={post.date}>
+              {new Date(post.date).toLocaleDateString('en-US', { 
+                month: 'short', 
+                day: 'numeric' 
+              })}
+            </time>
+          </a>
+        </li>
+      ))}
+    </ul>
+    
+    <a 
+      href={`/tags/${primaryTag.toLowerCase().replace(/\s+/g, '-')}`}
+      class="topic-cluster__view-all"
+    >
+      View all {totalPosts} posts
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="5" y1="12" x2="19" y2="12"></line>
+        <polyline points="12 5 19 12 12 19"></polyline>
+      </svg>
+    </a>
+  </div>
+</div>
+
+<script define:vars={{ primaryTag }}>
+  // Initialize topic cluster tracking
+  const initTopicCluster = () => {
+    const clusterEl = document.querySelector('.topic-cluster');
+    if (!clusterEl) return;
+    
+    const links = clusterEl.querySelectorAll('.topic-cluster__link');
+    const viewAllLink = clusterEl.querySelector('.topic-cluster__view-all');
+    
+    // Track impressions
+    if (typeof posthog !== 'undefined') {
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            posthog.capture('topic_cluster_impression', {
+              tag: primaryTag,
+              post_count: links.length
+            });
+            observer.disconnect();
+          }
+        });
+      }, { threshold: 0.5 });
+      
+      observer.observe(clusterEl);
+    }
+    
+    // Track individual post clicks
+    links.forEach(link => {
+      link.addEventListener('click', () => {
+        if (typeof posthog !== 'undefined') {
+          posthog.capture('topic_cluster_post_click', {
+            tag: primaryTag,
+            post_slug: link.dataset.postSlug,
+            post_title: link.querySelector('.topic-cluster__post-title')?.textContent
+          });
+        }
+      });
+    });
+    
+    // Track "view all" clicks
+    viewAllLink?.addEventListener('click', () => {
+      if (typeof posthog !== 'undefined') {
+        posthog.capture('topic_cluster_view_all', {
+          tag: primaryTag
+        });
+      }
+    });
+  };
+  
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initTopicCluster);
+  } else {
+    initTopicCluster();
+  }
+</script>
+
+<style>
+  .topic-cluster {
+    position: sticky;
+    top: 100px;
+    z-index: 10;
+  }
+  
+  .topic-cluster__container {
+    background: white;
+    border: 1px solid #e0e0e0;
+    border-radius: 12px;
+    padding: 20px;
+    max-width: 280px;
+  }
+  
+  .topic-cluster__header {
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #f0f0f0;
+  }
+  
+  .topic-cluster__label {
+    font-size: 13px;
+    color: #999;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  
+  .topic-cluster__tag {
+    display: block;
+    margin-top: 4px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #1a1a1a;
+  }
+  
+  .topic-cluster__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  
+  .topic-cluster__item {
+    margin-bottom: 12px;
+  }
+  
+  .topic-cluster__item:last-child {
+    margin-bottom: 0;
+  }
+  
+  .topic-cluster__link {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-decoration: none;
+    padding: 8px;
+    border-radius: 6px;
+    transition: background 0.2s ease;
+  }
+  
+  .topic-cluster__link:hover {
+    background: #f8f9fa;
+  }
+  
+  .topic-cluster__post-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: #1a1a1a;
+    line-height: 1.4;
+  }
+  
+  .topic-cluster__link:hover .topic-cluster__post-title {
+    color: #667eea;
+  }
+  
+  .topic-cluster__post-date {
+    font-size: 12px;
+    color: #999;
+  }
+  
+  .topic-cluster__view-all {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid #f0f0f0;
+    font-size: 14px;
+    font-weight: 500;
+    color: #667eea;
+    text-decoration: none;
+    transition: color 0.2s ease;
+  }
+  
+  .topic-cluster__view-all:hover {
+    color: #764ba2;
+  }
+  
+  .topic-cluster__view-all svg {
+    transition: transform 0.2s ease;
+  }
+  
+  .topic-cluster__view-all:hover svg {
+    transform: translateX(4px);
+  }
+  
+  /* Hide on mobile */
+  @media (max-width: 1023px) {
+    .topic-cluster {
+      display: none;
+    }
+  }
+</style>
