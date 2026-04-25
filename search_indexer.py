@@ -5,8 +5,9 @@ Uses Celery for background task processing.
 """
 
 import os
+import re
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -453,6 +454,232 @@ class SearchIndexer:
         except Exception as e:
             logger.error(f"Failed to get filter options: {e}")
             return {"file_types": [], "accounts": []}
+    
+    def fuzzy_search(self,
+                    query: str,
+                    tenant_id: str,
+                    file_type: str = None,
+                    account_id: str = None,
+                    limit: int = 20,
+                    fuzziness: int = 1) -> Dict[str, Any]:
+        """
+        Perform fuzzy search with typo tolerance.
+        
+        Fuzziness levels:
+        - 0: Exact matching (no fuzzy)
+        - 1: Typo-tolerant (1 character difference)
+        - 2: Very fuzzy (2 character differences)
+        
+        Uses trigram similarity for PostgreSQL or LIKE patterns for SQLite.
+        """
+        import time
+        start_time = time.time()
+        
+        try:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            
+            # Try exact search first
+            result = self.search(
+                query=query,
+                tenant_id=tenant_id,
+                file_type=file_type,
+                account_id=account_id,
+                limit=limit
+            )
+            
+            # If exact search found results or fuzziness is 0, return
+            if result["total"] > 0 or fuzziness == 0:
+                result["fuzzy_matched"] = False
+                result["suggested_query"] = None
+                return result
+            
+            # Perform fuzzy search
+            if self.is_postgres and fuzziness > 0:
+                # Use pg_trgm extension for fuzzy matching
+                try:
+                    cursor.execute("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+                    has_trgm = cursor.fetchone() is not None
+                    
+                    if has_trgm:
+                        # Build query with similarity
+                        base_query = """
+                            SELECT document_id, filename, file_type, account_name,
+                                   uploaded_at, content_preview,
+                                   similarity(content_search, %s) as similarity_score
+                            FROM search_documents
+                            WHERE tenant_id = %s
+                                AND is_deleted = FALSE
+                                AND similarity(content_search, %s) > %s
+                        """
+                        params = [query, tenant_id, query, 0.3 if fuzziness == 1 else 0.2]
+                        
+                        if file_type:
+                            base_query += " AND file_type = %s"
+                            params.append(file_type)
+                        
+                        if account_id:
+                            base_query += " AND account_id = %s"
+                            params.append(account_id)
+                        
+                        base_query += """
+                            ORDER BY similarity_score DESC, uploaded_at DESC
+                            LIMIT %s
+                        """
+                        params.append(limit)
+                        
+                        cursor.execute(base_query, params)
+                        
+                        results = []
+                        for row in cursor.fetchall():
+                            results.append({
+                                "document_id": row[0],
+                                "filename": row[1],
+                                "file_type": row[2],
+                                "account_name": row[3],
+                                "uploaded_at": row[4].isoformat() if row[4] else None,
+                                "highlight": row[5][:200] if row[5] else "",
+                                "score": float(row[6])
+                            })
+                        
+                        cursor.close()
+                        conn.close()
+                        
+                        processing_time = (time.time() - start_time) * 1000
+                        
+                        # Suggest corrected query if no results with original
+                        suggested_query = self._suggest_query(query) if len(results) == 0 else None
+                        
+                        return {
+                            "success": True,
+                            "query": query,
+                            "fuzzy_matched": len(results) > 0,
+                            "suggested_query": suggested_query,
+                            "total": len(results),
+                            "results": results,
+                            "processing_time_ms": round(processing_time, 2)
+                        }
+                        
+                except Exception as e:
+                    logger.warning(f"Trigram search failed, falling back: {e}")
+            
+            # Fallback: Use pattern matching with edit distance approximation
+            # Generate variations of the query
+            query_variations = self._generate_query_variations(query, fuzziness)
+            
+            all_results = []
+            seen_ids = set()
+            
+            for variant in query_variations[:5]:  # Limit variations to check
+                variant_result = self.search(
+                    query=variant,
+                    tenant_id=tenant_id,
+                    file_type=file_type,
+                    account_id=account_id,
+                    limit=limit
+                )
+                
+                if variant_result["success"]:
+                    for r in variant_result["results"]:
+                        if r["document_id"] not in seen_ids:
+                            r["matched_variant"] = variant
+                            all_results.append(r)
+                            seen_ids.add(r["document_id"])
+            
+            # Sort by score and limit
+            all_results.sort(key=lambda x: x.get("score", 0), reverse=True)
+            all_results = all_results[:limit]
+            
+            cursor.close()
+            conn.close()
+            
+            processing_time = (time.time() - start_time) * 1000
+            
+            suggested_query = None
+            if len(all_results) > 0 and all_results[0].get("matched_variant"):
+                suggested_query = all_results[0]["matched_variant"]
+            
+            return {
+                "success": True,
+                "query": query,
+                "fuzzy_matched": len(all_results) > 0,
+                "suggested_query": suggested_query,
+                "total": len(all_results),
+                "results": all_results,
+                "processing_time_ms": round(processing_time, 2)
+            }
+            
+        except Exception as e:
+            logger.error(f"Fuzzy search failed: {e}")
+            return {
+                "success": False,
+                "error": str(e),
+                "query": query,
+                "total": 0,
+                "results": []
+            }
+    
+    def _generate_query_variations(self, query: str, fuzziness: int) -> list:
+        """Generate query variations for fuzzy matching."""
+        variations = [query]
+        words = query.split()
+        
+        if fuzziness >= 1:
+            # Common typo variations
+            typo_patterns = [
+                (r'ie', r'ei'), (r'ei', r'ie'),
+                (r'ph', r'f'), (r'f', r'ph'),
+                (r'gh', r'g'), (r'g', r'gh'),
+                (r'ou', r'u'), (r'u', r'ou'),
+                (r'll', r'l'), (r'l', r'll'),
+            ]
+            
+            import re
+            for pattern, replacement in typo_patterns:
+                if re.search(pattern, query, re.IGNORECASE):
+                    variations.append(re.sub(pattern, replacement, query, flags=re.IGNORECASE))
+        
+        if fuzziness >= 2:
+            # More aggressive variations
+            # Remove double letters
+            for word in words:
+                deduped = re.sub(r'(.)\1+', r'\1', word)
+                if deduped != word:
+                    variations.append(query.replace(word, deduped))
+            
+            # Character swaps
+            for i in range(len(query) - 1):
+                swapped = query[:i] + query[i+1] + query[i] + query[i+2:]
+                if swapped != query:
+                    variations.append(swapped)
+        
+        return list(set(variations))[:10]  # Deduplicate and limit
+    
+    def _suggest_query(self, query: str) -> Optional[str]:
+        """Suggest a corrected query based on common patterns."""
+        # Simple suggestions based on common misspellings
+        corrections = {
+            'reciept': 'receipt',
+            'inovice': 'invoice',
+            'contrct': 'contract',
+            'acount': 'account',
+            'renewl': 'renewal',
+            'qoute': 'quote',
+            'estmate': 'estimate',
+        }
+        
+        words = query.lower().split()
+        suggested_words = []
+        has_correction = False
+        
+        for word in words:
+            if word in corrections:
+                suggested_words.append(corrections[word])
+                has_correction = True
+            else:
+                suggested_words.append(word)
+        
+        return ' '.join(suggested_words) if has_correction else None
 
 
 # Celery tasks
