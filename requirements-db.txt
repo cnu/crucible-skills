@@ -1,0 +1,10 @@
+# Database and caching dependencies
+psycopg2-binary>=2.9.9
+redis>=5.0.0
+
+# For connection pooling and async support
+asyncpg>=0.29.0
+aioredis>=2.0.0
+
+# Monitoring
+prometheus-client>=0.19.0

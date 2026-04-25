@@ -1,0 +1,203 @@
+# Multi-Region Deployment Configuration
+# Phase 3: Scale - CRU-548
+#
+# This configuration sets up cross-region replication for:
+# - US-West: Hot standby for disaster recovery
+# - EU-West: Read replicas for GDPR compliance
+# - Geo-routing based on user location
+
+version: '3.8'
+
+services:
+  # ============================================================================
+  # US-EAST (Primary) - Already defined in Phase 1
+  # ============================================================================
+  # Referenced from docker-compose.db.yml
+
+  # ============================================================================
+  # US-WEST (Hot Standby) - Async Streaming Replication
+  # ============================================================================
+  postgres-primary-west:
+    image: postgres:16-alpine
+    container_name: postgres-primary-west
+    environment:
+      POSTGRES_USER: replication_user
+      POSTGRES_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:-repl_pass}
+      POSTGRES_DB: social_media
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_primary_west_data:/var/lib/postgresql/data
+      - ./init-scripts/west-primary/:/docker-entrypoint-initdb.d/
+      - ./postgresql-west.conf:/etc/postgresql/postgresql.conf
+      - ./pg_hba-west.conf:/etc/postgresql/pg_hba.conf
+    command: >
+      postgres
+      -c config_file=/etc/postgresql/postgresql.conf
+      -c hba_file=/etc/postgresql/pg_hba.conf
+    networks:
+      - db-cluster-west
+    ports:
+      - "5433:5432"
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replication_user -d social_media"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-replica-west-1:
+    image: postgres:16-alpine
+    container_name: postgres-replica-west-1
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      REPLICA_NAME: replica_west_1
+      PRIMARY_HOST: postgres-primary-west
+      PRIMARY_PORT: 5432
+      REPLICATION_USER: replication_user
+      REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:-repl_pass}
+    volumes:
+      - postgres_replica_west_1_data:/var/lib/postgresql/data
+      - ./replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh
+      - ./init-scripts/replica/:/docker-entrypoint-initdb.d/
+    command: >
+      /usr/local/bin/replica-entrypoint.sh
+    networks:
+      - db-cluster-west
+    ports:
+      - "5434:5432"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    depends_on:
+      postgres-primary-west:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replication_user -d social_media"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # EU-WEST (GDPR Read Replicas)
+  # ============================================================================
+  postgres-replica-eu-1:
+    image: postgres:16-alpine
+    container_name: postgres-replica-eu-1
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      REPLICA_NAME: replica_eu_1
+      # Connect to US-East primary via VPN/Direct Connect
+      PRIMARY_HOST: ${US_EAST_PRIMARY_HOST:-us-east-primary.db.internal}
+      PRIMARY_PORT: 5432
+      REPLICATION_USER: replication_user
+      REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:-repl_pass}
+      REGION: eu-west
+    volumes:
+      - postgres_replica_eu_1_data:/var/lib/postgresql/data
+      - ./replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh
+    command: >
+      /usr/local/bin/replica-entrypoint.sh
+    networks:
+      - db-cluster-eu
+    ports:
+      - "5435:5432"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replication_user -d social_media"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # Geo-Routing Proxy
+  # ============================================================================
+  pgpool-geo:
+    image: pgpool/pgpool:4.4
+    container_name: pgpool-geo
+    environment:
+      # Connection pooling for multi-region
+      PGPOOL_BACKEND_NODES: >
+        0:us-east-primary:5432:PRIMARY:ALWAYS_PRIMARY:0,
+        1:us-west-primary:5433:STANDBY:STREAM:0.5,
+        2:eu-west-replica:5435:REPLICA:LOAD_BALANCE:0.3
+      PGPOOL_SR_CHECK_USER: replication_user
+      PGPOOL_SR_CHECK_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:-repl_pass}
+      PGPOOL_ENABLE_LOAD_BALANCING: "true"
+      PGPOOL_LOAD_BALANCE_MODE: "transaction"
+      # Geo-routing rules
+      PGPOOL_WHITE_LIST: "0.0.0.0/0"
+    volumes:
+      - ./pgpool-geo.conf:/etc/pgpool2/pgpool.conf
+    networks:
+      - db-cluster-east
+      - db-cluster-west
+      - db-cluster-eu
+    ports:
+      - "6433:5432"  # Multi-region pool
+    depends_on:
+      - postgres-primary-west
+      - postgres-replica-eu-1
+
+  # ============================================================================
+  # Cross-Region Monitoring
+  # ============================================================================
+  prometheus-multi-region:
+    image: prom/prometheus:v2.47.0
+    container_name: prometheus-multi-region
+    volumes:
+      - ./monitoring/prometheus-multi-region.yml:/etc/prometheus/prometheus.yml
+      - prometheus_multi_region_data:/prometheus
+    networks:
+      - monitoring
+    ports:
+      - "9091:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+
+  # ============================================================================
+  # Network Latency Monitoring
+  # ============================================================================
+  latency-exporter:
+    image: prom/blackbox-exporter:latest
+    container_name: latency-exporter
+    volumes:
+      - ./monitoring/blackbox.yml:/etc/blackbox_exporter/config.yml
+    networks:
+      - db-cluster-east
+      - db-cluster-west
+      - db-cluster-eu
+    ports:
+      - "9115:9115"
+    command:
+      - '--config.file=/etc/blackbox_exporter/config.yml'
+
+volumes:
+  postgres_primary_west_data:
+    driver: local
+  postgres_replica_west_1_data:
+    driver: local
+  postgres_replica_eu_1_data:
+    driver: local
+  prometheus_multi_region_data:
+    driver: local
+
+networks:
+  db-cluster-east:
+    external: true
+  db-cluster-west:
+    driver: bridge
+  db-cluster-eu:
+    driver: bridge
+  monitoring:
+    external: true
