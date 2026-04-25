@@ -1,0 +1,219 @@
+version: '3.8'
+
+services:
+  # Redis Master
+  redis-master:
+    image: redis:7-alpine
+    container_name: redis-master
+    hostname: redis-master
+    command: >
+      redis-server
+      --port 6379
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 1gb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+      --protected-mode no
+      --bind 0.0.0.0
+    volumes:
+      - redis-master-data:/data
+      - ./redis-master.conf:/usr/local/etc/redis/redis.conf:ro
+    ports:
+      - "6379:6379"
+    networks:
+      - redis-cluster
+      - db-cluster
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1.2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # Redis Replica 1
+  redis-replica-1:
+    image: redis:7-alpine
+    container_name: redis-replica-1
+    hostname: redis-replica-1
+    command: >
+      redis-server
+      --port 6380
+      --replicaof redis-master 6379
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 1gb
+      --maxmemory-policy allkeys-lru
+      --protected-mode no
+      --bind 0.0.0.0
+    volumes:
+      - redis-replica-1-data:/data
+    ports:
+      - "6380:6380"
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    networks:
+      - redis-cluster
+      - db-cluster
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6380", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1.2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # Redis Replica 2
+  redis-replica-2:
+    image: redis:7-alpine
+    container_name: redis-replica-2
+    hostname: redis-replica-2
+    command: >
+      redis-server
+      --port 6381
+      --replicaof redis-master 6379
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 1gb
+      --maxmemory-policy allkeys-lru
+      --protected-mode no
+      --bind 0.0.0.0
+    volumes:
+      - redis-replica-2-data:/data
+    ports:
+      - "6381:6381"
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    networks:
+      - redis-cluster
+      - db-cluster
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6381", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1.2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # Redis Sentinel for High Availability
+  redis-sentinel-1:
+    image: redis:7-alpine
+    container_name: redis-sentinel-1
+    command: >
+      redis-sentinel
+      /usr/local/etc/redis/sentinel.conf
+      --sentinel
+    volumes:
+      - ./sentinel.conf:/usr/local/etc/redis/sentinel.conf:ro
+      - redis-sentinel-1-data:/data
+    ports:
+      - "26379:26379"
+    depends_on:
+      - redis-master
+      - redis-replica-1
+      - redis-replica-2
+    networks:
+      - redis-cluster
+      - db-cluster
+
+  redis-sentinel-2:
+    image: redis:7-alpine
+    container_name: redis-sentinel-2
+    command: >
+      redis-sentinel
+      /usr/local/etc/redis/sentinel.conf
+      --sentinel
+    volumes:
+      - ./sentinel.conf:/usr/local/etc/redis/sentinel.conf:ro
+      - redis-sentinel-2-data:/data
+    ports:
+      - "26380:26379"
+    depends_on:
+      - redis-master
+      - redis-replica-1
+      - redis-replica-2
+    networks:
+      - redis-cluster
+      - db-cluster
+
+  redis-sentinel-3:
+    image: redis:7-alpine
+    container_name: redis-sentinel-3
+    command: >
+      redis-sentinel
+      /usr/local/etc/redis/sentinel.conf
+      --sentinel
+    volumes:
+      - ./sentinel.conf:/usr/local/etc/redis/sentinel.conf:ro
+      - redis-sentinel-3-data:/data
+    ports:
+      - "26381:26379"
+    depends_on:
+      - redis-master
+      - redis-replica-1
+      - redis-replica-2
+    networks:
+      - redis-cluster
+      - db-cluster
+
+  # Redis Exporter for Prometheus
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    container_name: redis-exporter
+    environment:
+      REDIS_ADDR: "redis://redis-master:6379"
+      REDIS_EXPORTER_INCLUDE_SYSTEM_METRICS: "true"
+    ports:
+      - "9121:9121"
+    depends_on:
+      - redis-master
+    networks:
+      - redis-cluster
+      - monitoring
+
+volumes:
+  redis-master-data:
+    driver: local
+  redis-replica-1-data:
+    driver: local
+  redis-replica-2-data:
+    driver: local
+  redis-sentinel-1-data:
+    driver: local
+  redis-sentinel-2-data:
+    driver: local
+  redis-sentinel-3-data:
+    driver: local
+
+networks:
+  redis-cluster:
+    driver: bridge
+  db-cluster:
+    external: true
+    name: db-cluster
+  monitoring:
+    external: true
+    name: monitoring
