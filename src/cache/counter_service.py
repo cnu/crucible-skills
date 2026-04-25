@@ -1,6 +1,6 @@
 """
 Counter Service - Write-through caching with Redis + DB persistence
-Phase 2: Optimization - CRU-547
+Phase 2: Optimization - Uses BIGINT IDs matching 001_core_schema.sql
 """
 
 import json
@@ -18,30 +18,30 @@ logger = logging.getLogger(__name__)
 @dataclass
 class UserCounters:
     """User counter data structure"""
-    user_id: str
+    user_id: int  # BIGINT in database
     followers_count: int
     following_count: int
     posts_count: int
+    likes_received_count: int
     updated_at: datetime
-    version: int
 
 
 @dataclass
 class PostCounters:
     """Post counter data structure"""
-    post_id: str
+    post_id: int  # BIGINT in database
     likes_count: int
     comments_count: int
-    shares_count: int
+    reposts_count: int
+    views_count: int
     updated_at: datetime
-    version: int
 
 
 class CounterService:
     """
     Counter caching service with write-through pattern.
     
-    Writes go to Redis first (fast), then async to PostgreSQL (durable).
+    Writes go to Redis first (fast), then to PostgreSQL (durable).
     Reads prefer Redis, fallback to PostgreSQL.
     """
     
@@ -80,20 +80,21 @@ class CounterService:
             self._pg_conn = psycopg2.connect(**self.pg_config)
         return self._pg_conn
     
-    def _get_user_cache_key(self, user_id: str) -> str:
+    def _get_user_cache_key(self, user_id: int) -> str:
         """Generate Redis key for user counters"""
         return f"user:counters:{user_id}"
     
-    def _get_post_cache_key(self, post_id: str) -> str:
+    def _get_post_cache_key(self, post_id: int) -> str:
         """Generate Redis key for post counters"""
         return f"post:counters:{post_id}"
     
-    def get_user_counters(self, user_id: str) -> Optional[UserCounters]:
+    def get_user_counters(self, user_id: int) -> Optional[UserCounters]:
         """
         Get user counters - Redis first, fallback to DB.
+        Target: < 20ms for cached reads
         
         Args:
-            user_id: UUID of the user
+            user_id: BIGINT ID of the user
             
         Returns:
             UserCounters object or None if not found
@@ -109,8 +110,8 @@ class CounterService:
                 followers_count=data['followers_count'],
                 following_count=data['following_count'],
                 posts_count=data['posts_count'],
-                updated_at=datetime.fromisoformat(data['updated_at']),
-                version=data['version']
+                likes_received_count=data.get('likes_received_count', 0),
+                updated_at=datetime.fromisoformat(data['updated_at'])
             )
         
         # Fallback to database
@@ -120,7 +121,7 @@ class CounterService:
                 cur.execute(
                     """
                     SELECT followers_count, following_count, posts_count, 
-                           updated_at, version
+                           likes_received_count, updated_at
                     FROM user_counters
                     WHERE user_id = %s
                     """,
@@ -134,11 +135,11 @@ class CounterService:
                         followers_count=row['followers_count'],
                         following_count=row['following_count'],
                         posts_count=row['posts_count'],
-                        updated_at=row['updated_at'],
-                        version=row['version']
+                        likes_received_count=row['likes_received_count'],
+                        updated_at=row['updated_at']
                     )
                     
-                    # Cache in Redis for next read
+                    # Cache in Redis for next read (300 second TTL for counters)
                     self._cache_user_counters(counters)
                     return counters
                     
@@ -147,12 +148,13 @@ class CounterService:
             
         return None
     
-    def get_post_counters(self, post_id: str) -> Optional[PostCounters]:
+    def get_post_counters(self, post_id: int) -> Optional[PostCounters]:
         """
         Get post counters - Redis first, fallback to DB.
+        Target: < 20ms for cached reads
         
         Args:
-            post_id: UUID of the post
+            post_id: BIGINT ID of the post
             
         Returns:
             PostCounters object or None if not found
@@ -167,9 +169,9 @@ class CounterService:
                 post_id=post_id,
                 likes_count=data['likes_count'],
                 comments_count=data['comments_count'],
-                shares_count=data['shares_count'],
-                updated_at=datetime.fromisoformat(data['updated_at']),
-                version=data['version']
+                reposts_count=data.get('reposts_count', 0),
+                views_count=data.get('views_count', 0),
+                updated_at=datetime.fromisoformat(data['updated_at'])
             )
         
         # Fallback to database
@@ -178,8 +180,8 @@ class CounterService:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT likes_count, comments_count, shares_count,
-                           updated_at, version
+                    SELECT likes_count, comments_count, reposts_count, views_count,
+                           updated_at
                     FROM post_counters
                     WHERE post_id = %s
                     """,
@@ -192,9 +194,9 @@ class CounterService:
                         post_id=post_id,
                         likes_count=row['likes_count'],
                         comments_count=row['comments_count'],
-                        shares_count=row['shares_count'],
-                        updated_at=row['updated_at'],
-                        version=row['version']
+                        reposts_count=row['reposts_count'],
+                        views_count=row['views_count'],
+                        updated_at=row['updated_at']
                     )
                     
                     # Cache in Redis
@@ -206,42 +208,43 @@ class CounterService:
             
         return None
     
-    def _cache_user_counters(self, counters: UserCounters, ttl: int = 3600):
+    def _cache_user_counters(self, counters: UserCounters, ttl: int = 300):
         """Cache user counters in Redis"""
         cache_key = self._get_user_cache_key(counters.user_id)
         data = {
             'followers_count': counters.followers_count,
             'following_count': counters.following_count,
             'posts_count': counters.posts_count,
-            'updated_at': counters.updated_at.isoformat(),
-            'version': counters.version
+            'likes_received_count': counters.likes_received_count,
+            'updated_at': counters.updated_at.isoformat()
         }
         self.redis_client.setex(cache_key, ttl, json.dumps(data))
     
-    def _cache_post_counters(self, counters: PostCounters, ttl: int = 3600):
+    def _cache_post_counters(self, counters: PostCounters, ttl: int = 300):
         """Cache post counters in Redis"""
         cache_key = self._get_post_cache_key(counters.post_id)
         data = {
             'likes_count': counters.likes_count,
             'comments_count': counters.comments_count,
-            'shares_count': counters.shares_count,
-            'updated_at': counters.updated_at.isoformat(),
-            'version': counters.version
+            'reposts_count': counters.reposts_count,
+            'views_count': counters.views_count,
+            'updated_at': counters.updated_at.isoformat()
         }
         self.redis_client.setex(cache_key, ttl, json.dumps(data))
     
     def increment_user_counter(
         self,
-        user_id: str,
-        counter_type: str,  # 'followers', 'following', 'posts'
+        user_id: int,
+        counter_type: str,  # 'followers', 'following', 'posts', 'likes_received'
         increment: int = 1
     ) -> bool:
         """
         Increment user counter with write-through pattern.
+        Updates Redis first (fast), then PostgreSQL (durable).
         
         Args:
-            user_id: User UUID
-            counter_type: Type of counter ('followers', 'following', 'posts')
+            user_id: User BIGINT ID
+            counter_type: Type of counter
             increment: Amount to increment (default 1, negative for decrement)
             
         Returns:
@@ -254,50 +257,21 @@ class CounterService:
             
             if cached:
                 data = json.loads(cached)
-                data[counter_type + '_count'] = data.get(counter_type + '_count', 0) + increment
+                counter_key = counter_type + '_count'
+                data[counter_key] = data.get(counter_key, 0) + increment
                 data['updated_at'] = datetime.now().isoformat()
-                data['version'] = data.get('version', 0) + 1
-                self.redis_client.setex(cache_key, 3600, json.dumps(data))
+                self.redis_client.setex(cache_key, 300, json.dumps(data))
             
-            # Update PostgreSQL (durable)
+            # Update PostgreSQL using the database function (durable)
             conn = self._get_pg_conn()
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    INSERT INTO user_counters (user_id, followers_count, following_count, posts_count, version)
-                    VALUES (%s, %s, %s, %s, 1)
-                    ON CONFLICT (user_id) DO UPDATE SET
-                        followers_count = CASE 
-                            WHEN %s = 'followers' 
-                            THEN user_counters.followers_count + %s 
-                            ELSE user_counters.followers_count 
-                        END,
-                        following_count = CASE 
-                            WHEN %s = 'following' 
-                            THEN user_counters.following_count + %s 
-                            ELSE user_counters.following_count 
-                        END,
-                        posts_count = CASE 
-                            WHEN %s = 'posts' 
-                            THEN user_counters.posts_count + %s 
-                            ELSE user_counters.posts_count 
-                        END,
-                        updated_at = now(),
-                        version = user_counters.version + 1
-                    """,
-                    (
-                        user_id,
-                        increment if counter_type == 'followers' else 0,
-                        increment if counter_type == 'following' else 0,
-                        increment if counter_type == 'posts' else 0,
-                        counter_type, increment,
-                        counter_type, increment,
-                        counter_type, increment
-                    )
+                    "SELECT increment_user_counter(%s, %s, %s)",
+                    (user_id, counter_type, increment)
                 )
                 conn.commit()
             
-            logger.info(f"Incremented {counter_type} for user {user_id} by {increment}")
+            logger.debug(f"Incremented {counter_type} for user {user_id} by {increment}")
             return True
             
         except Exception as e:
@@ -306,16 +280,17 @@ class CounterService:
     
     def increment_post_counter(
         self,
-        post_id: str,
-        counter_type: str,  # 'likes', 'comments', 'shares'
+        post_id: int,
+        counter_type: str,  # 'likes', 'comments', 'reposts', 'views'
         increment: int = 1
     ) -> bool:
         """
         Increment post counter with write-through pattern.
+        Updates Redis first (fast), then PostgreSQL (durable).
         
         Args:
-            post_id: Post UUID
-            counter_type: Type of counter ('likes', 'comments', 'shares')
+            post_id: Post BIGINT ID
+            counter_type: Type of counter
             increment: Amount to increment (default 1, negative for decrement)
             
         Returns:
@@ -328,63 +303,75 @@ class CounterService:
             
             if cached:
                 data = json.loads(cached)
-                data[counter_type + '_count'] = data.get(counter_type + '_count', 0) + increment
+                counter_key = counter_type + '_count'
+                data[counter_key] = data.get(counter_key, 0) + increment
                 data['updated_at'] = datetime.now().isoformat()
-                data['version'] = data.get('version', 0) + 1
-                self.redis_client.setex(cache_key, 3600, json.dumps(data))
+                self.redis_client.setex(cache_key, 300, json.dumps(data))
             
-            # Update PostgreSQL (durable)
+            # Update PostgreSQL using the database function (durable)
             conn = self._get_pg_conn()
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    INSERT INTO post_counters (post_id, likes_count, comments_count, shares_count, version)
-                    VALUES (%s, %s, %s, %s, 1)
-                    ON CONFLICT (post_id) DO UPDATE SET
-                        likes_count = CASE 
-                            WHEN %s = 'likes' 
-                            THEN post_counters.likes_count + %s 
-                            ELSE post_counters.likes_count 
-                        END,
-                        comments_count = CASE 
-                            WHEN %s = 'comments' 
-                            THEN post_counters.comments_count + %s 
-                            ELSE post_counters.comments_count 
-                        END,
-                        shares_count = CASE 
-                            WHEN %s = 'shares' 
-                            THEN post_counters.shares_count + %s 
-                            ELSE post_counters.shares_count 
-                        END,
-                        updated_at = now(),
-                        version = post_counters.version + 1
-                    """,
-                    (
-                        post_id,
-                        increment if counter_type == 'likes' else 0,
-                        increment if counter_type == 'comments' else 0,
-                        increment if counter_type == 'shares' else 0,
-                        counter_type, increment,
-                        counter_type, increment,
-                        counter_type, increment
-                    )
+                    "SELECT increment_post_counter(%s, %s, %s)",
+                    (post_id, counter_type, increment)
                 )
                 conn.commit()
             
-            logger.info(f"Incremented {counter_type} for post {post_id} by {increment}")
+            logger.debug(f"Incremented {counter_type} for post {post_id} by {increment}")
             return True
             
         except Exception as e:
             logger.error(f"Error incrementing post counter: {e}")
             return False
     
+    def get_counters_batch(self, user_ids: list = None, post_ids: list = None) -> dict:
+        """
+        Get multiple counters in batch (more efficient for feed generation).
+        
+        Args:
+            user_ids: List of user BIGINT IDs
+            post_ids: List of post BIGINT IDs
+            
+        Returns:
+            Dictionary with user_counters and post_counters
+        """
+        result = {
+            'user_counters': {},
+            'post_counters': {}
+        }
+        
+        # Try Redis first for all requested IDs
+        if user_ids:
+            for user_id in user_ids:
+                counters = self.get_user_counters(user_id)
+                if counters:
+                    result['user_counters'][user_id] = {
+                        'followers_count': counters.followers_count,
+                        'following_count': counters.following_count,
+                        'posts_count': counters.posts_count,
+                        'likes_received_count': counters.likes_received_count
+                    }
+        
+        if post_ids:
+            for post_id in post_ids:
+                counters = self.get_post_counters(post_id)
+                if counters:
+                    result['post_counters'][post_id] = {
+                        'likes_count': counters.likes_count,
+                        'comments_count': counters.comments_count,
+                        'reposts_count': counters.reposts_count,
+                        'views_count': counters.views_count
+                    }
+        
+        return result
+    
     def sync_counters_from_db(self, user_ids: list = None, post_ids: list = None):
         """
         Sync counters from database to Redis (for cache warming or recovery).
         
         Args:
-            user_ids: List of user IDs to sync (None for all)
-            post_ids: List of post IDs to sync (None for all)
+            user_ids: List of user BIGINT IDs to sync (None for all)
+            post_ids: List of post BIGINT IDs to sync (None for all)
         """
         conn = self._get_pg_conn()
         
@@ -392,8 +379,8 @@ class CounterService:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT user_id, followers_count, following_count, posts_count, 
-                           updated_at, version
+                    SELECT user_id, followers_count, following_count, posts_count,
+                           likes_received_count, updated_at
                     FROM user_counters
                     WHERE user_id = ANY(%s)
                     """,
@@ -405,8 +392,8 @@ class CounterService:
                         followers_count=row['followers_count'],
                         following_count=row['following_count'],
                         posts_count=row['posts_count'],
-                        updated_at=row['updated_at'],
-                        version=row['version']
+                        likes_received_count=row['likes_received_count'],
+                        updated_at=row['updated_at']
                     )
                     self._cache_user_counters(counters)
         
@@ -414,8 +401,8 @@ class CounterService:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT post_id, likes_count, comments_count, shares_count,
-                           updated_at, version
+                    SELECT post_id, likes_count, comments_count, reposts_count,
+                           views_count, updated_at
                     FROM post_counters
                     WHERE post_id = ANY(%s)
                     """,
@@ -426,9 +413,9 @@ class CounterService:
                         post_id=row['post_id'],
                         likes_count=row['likes_count'],
                         comments_count=row['comments_count'],
-                        shares_count=row['shares_count'],
-                        updated_at=row['updated_at'],
-                        version=row['version']
+                        reposts_count=row['reposts_count'],
+                        views_count=row['views_count'],
+                        updated_at=row['updated_at']
                     )
                     self._cache_post_counters(counters)
         
@@ -444,6 +431,16 @@ class CounterService:
             "cached_post_counters": len(post_keys),
             "total_cached": len(user_keys) + len(post_keys)
         }
+    
+    def invalidate_user_cache(self, user_id: int):
+        """Invalidate user counter cache (useful after bulk operations)"""
+        cache_key = self._get_user_cache_key(user_id)
+        self.redis_client.delete(cache_key)
+    
+    def invalidate_post_cache(self, post_id: int):
+        """Invalidate post counter cache"""
+        cache_key = self._get_post_cache_key(post_id)
+        self.redis_client.delete(cache_key)
     
     def close(self):
         """Close database connection"""
