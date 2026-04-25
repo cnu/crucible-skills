@@ -1,0 +1,396 @@
+---
+// ContentUpgrade.astro
+// Gated content lead magnets with Buttondown integration
+
+interface Props {
+  upgradeId: 'architecture-diagram' | 'pricing-calculator' | 'tools-stack';
+  position?: 'inline' | 'sidebar';
+}
+
+interface ContentUpgrade {
+  id: string;
+  title: string;
+  description: string;
+  ctaText: string;
+  fileName: string;
+  buttondownTag: string;
+  icon: string;
+}
+
+const contentUpgrades: Record<string, ContentUpgrade> = {
+  'architecture-diagram': {
+    id: 'architecture-diagram',
+    title: 'DomainCal Architecture Diagram',
+    description: 'Complete system architecture diagram showing how DomainCal handles 10k+ concurrent users with microservices, caching layers, and database sharding.',
+    ctaText: 'Download PDF',
+    fileName: 'DomainCal-Architecture-Diagram.pdf',
+    buttondownTag: 'content-upgrade-architecture',
+    icon: 'diagram'
+  },
+  'pricing-calculator': {
+    id: 'pricing-calculator',
+    title: 'SaaS Pricing Calculator',
+    description: 'Interactive Google Sheet to model pricing tiers, calculate unit economics, and forecast revenue for your SaaS business.',
+    ctaText: 'Get Calculator',
+    fileName: 'SaaS-Pricing-Calculator.xlsx',
+    buttondownTag: 'content-upgrade-pricing',
+    icon: 'calculator'
+  },
+  'tools-stack': {
+    id: 'tools-stack',
+    title: 'Indie Hacker Tools Stack',
+    description: 'Curated Notion template with 50+ tools I use to build and scale profitable side projects. Includes pricing, alternatives, and when to use each.',
+    ctaText: 'Get Template',
+    fileName: 'Indie-Hacker-Tools-Stack.notion',
+    buttondownTag: 'content-upgrade-tools',
+    icon: 'tools'
+  }
+};
+
+const { upgradeId, position = 'inline' } = Astro.props;
+const upgrade = contentUpgrades[upgradeId];
+
+const icons = {
+  diagram: `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>`,
+  calculator: `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"></rect><line x1="8" y1="6" x2="16" y2="6"></line><line x1="16" y1="14" x2="16" y2="14"></line><path d="M8 14h.01"></path><path d="M8 18h.01"></path><path d="M12 14h.01"></path><path d="M12 18h.01"></path><path d="M16 14h.01"></path><path d="M16 18h.01"></path></svg>`,
+  tools: `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`
+};
+---
+
+<div 
+  class={`content-upgrade content-upgrade--${position}`}
+  data-upgrade-id={upgradeId}
+  data-buttondown-tag={upgrade.buttondownTag}
+>
+  <div class="content-upgrade__container">
+    <div class="content-upgrade__icon" set:html={icons[upgrade.icon]} />
+    
+    <div class="content-upgrade__content">
+      <h3 class="content-upgrade__title">{upgrade.title}</h3>
+      <p class="content-upgrade__description">{upgrade.description}</p>
+      
+      <button 
+        class="content-upgrade__cta"
+        data-upgrade-id={upgradeId}
+        data-file-name={upgrade.fileName}
+      >
+        {upgrade.ctaText}
+      </button>
+    </div>
+  </div>
+  
+  <!-- Modal for email capture -->
+  <div class="content-upgrade__modal" id={`modal-${upgradeId}`} style="display: none;">
+    <div class="content-upgrade__modal-overlay"></div>
+    <div class="content-upgrade__modal-content">
+      <button class="content-upgrade__modal-close" aria-label="Close">&times;</button>
+      
+      <div class="content-upgrade__modal-icon" set:html={icons[upgrade.icon]} />
+      <h3 class="content-upgrade__modal-title">Get {upgrade.title}</h3>
+      <p class="content-upgrade__modal-description">
+        Enter your email to receive the {upgrade.fileName}.
+      </p>
+      
+      <form 
+        class="content-upgrade__modal-form"
+        action={`https://buttondown.email/api/emails/embed-subscribe/cnu`}
+        method="post"
+        target="_blank"
+        data-upgrade-id={upgradeId}
+      >
+        <input 
+          type="email" 
+          name="email"
+          placeholder="your@email.com"
+          required
+          class="content-upgrade__modal-input"
+        />
+        <input type="hidden" name="tag" value={upgrade.buttondownTag} />
+        <button type="submit" class="content-upgrade__modal-submit">
+          Send me the {upgrade.ctaText.split(' ').slice(1).join(' ')}
+        </button>
+      </form>
+      
+      <p class="content-upgrade__modal-disclaimer">
+        Join 2,500+ indie hackers. Unsubscribe anytime.
+      </p>
+    </div>
+  </div>
+</div>
+
+<script define:vars={{ upgradeId, buttondownTag: upgrade.buttondownTag }}>
+  // Initialize content upgrade
+  const initContentUpgrade = () => {
+    const upgradeEl = document.querySelector(`[data-upgrade-id="${upgradeId}"]`);
+    if (!upgradeEl) return;
+    
+    const ctaBtn = upgradeEl.querySelector('.content-upgrade__cta');
+    const modal = upgradeEl.querySelector('.content-upgrade__modal');
+    const closeBtn = upgradeEl.querySelector('.content-upgrade__modal-close');
+    const overlay = upgradeEl.querySelector('.content-upgrade__modal-overlay');
+    const form = upgradeEl.querySelector('.content-upgrade__modal-form');
+    
+    // Track impression
+    if (typeof posthog !== 'undefined') {
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            posthog.capture('content_upgrade_show', {
+              upgrade_id: upgradeId,
+              tag: buttondownTag
+            });
+            observer.disconnect();
+          }
+        });
+      }, { threshold: 0.5 });
+      
+      observer.observe(upgradeEl);
+    }
+    
+    // Open modal
+    const openModal = () => {
+      modal.style.display = 'block';
+      document.body.style.overflow = 'hidden';
+      
+      if (typeof posthog !== 'undefined') {
+        posthog.capture('content_upgrade_click', {
+          upgrade_id: upgradeId,
+          tag: buttondownTag
+        });
+      }
+    };
+    
+    // Close modal
+    const closeModal = () => {
+      modal.style.display = 'none';
+      document.body.style.overflow = '';
+    };
+    
+    ctaBtn?.addEventListener('click', openModal);
+    closeBtn?.addEventListener('click', closeModal);
+    overlay?.addEventListener('click', closeModal);
+    
+    // Close on Escape key
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modal.style.display === 'block') {
+        closeModal();
+      }
+    });
+    
+    // Track form submission
+    form?.addEventListener('submit', () => {
+      if (typeof posthog !== 'undefined') {
+        posthog.capture('content_upgrade_submit', {
+          upgrade_id: upgradeId,
+          tag: buttondownTag
+        });
+      }
+    });
+  };
+  
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initContentUpgrade);
+  } else {
+    initContentUpgrade();
+  }
+</script>
+
+<style>
+  .content-upgrade {
+    margin: 32px 0;
+  }
+  
+  .content-upgrade--sidebar {
+    margin: 16px 0;
+  }
+  
+  .content-upgrade__container {
+    display: flex;
+    gap: 20px;
+    padding: 24px;
+    background: linear-gradient(135deg, #f5f7fa 0%, #e4e8ec 100%);
+    border-radius: 12px;
+    border-left: 4px solid #667eea;
+  }
+  
+  .content-upgrade--sidebar .content-upgrade__container {
+    flex-direction: column;
+    padding: 16px;
+  }
+  
+  .content-upgrade__icon {
+    flex-shrink: 0;
+    color: #667eea;
+  }
+  
+  .content-upgrade--sidebar .content-upgrade__icon svg {
+    width: 36px;
+    height: 36px;
+  }
+  
+  .content-upgrade__content {
+    flex: 1;
+  }
+  
+  .content-upgrade__title {
+    margin: 0 0 8px 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: #1a1a1a;
+  }
+  
+  .content-upgrade--sidebar .content-upgrade__title {
+    font-size: 16px;
+  }
+  
+  .content-upgrade__description {
+    margin: 0 0 16px 0;
+    font-size: 14px;
+    color: #666;
+    line-height: 1.5;
+  }
+  
+  .content-upgrade--sidebar .content-upgrade__description {
+    font-size: 13px;
+  }
+  
+  .content-upgrade__cta {
+    display: inline-flex;
+    align-items: center;
+    padding: 12px 24px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  
+  .content-upgrade__cta:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+  }
+  
+  /* Modal styles */
+  .content-upgrade__modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1000;
+  }
+  
+  .content-upgrade__modal-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(4px);
+  }
+  
+  .content-upgrade__modal-content {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: white;
+    padding: 32px;
+    border-radius: 16px;
+    max-width: 420px;
+    width: 90%;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  }
+  
+  .content-upgrade__modal-close {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #999;
+    cursor: pointer;
+    padding: 4px;
+    line-height: 1;
+  }
+  
+  .content-upgrade__modal-close:hover {
+    color: #666;
+  }
+  
+  .content-upgrade__modal-icon {
+    color: #667eea;
+    margin-bottom: 16px;
+  }
+  
+  .content-upgrade__modal-title {
+    margin: 0 0 8px 0;
+    font-size: 24px;
+    font-weight: 600;
+    color: #1a1a1a;
+  }
+  
+  .content-upgrade__modal-description {
+    margin: 0 0 24px 0;
+    font-size: 14px;
+    color: #666;
+  }
+  
+  .content-upgrade__modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  
+  .content-upgrade__modal-input {
+    padding: 14px 16px;
+    border: 2px solid #e0e0e0;
+    border-radius: 8px;
+    font-size: 15px;
+    transition: border-color 0.2s ease;
+  }
+  
+  .content-upgrade__modal-input:focus {
+    outline: none;
+    border-color: #667eea;
+  }
+  
+  .content-upgrade__modal-submit {
+    padding: 14px 24px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  
+  .content-upgrade__modal-submit:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+  }
+  
+  .content-upgrade__modal-disclaimer {
+    margin: 16px 0 0 0;
+    font-size: 12px;
+    color: #999;
+  }
+  
+  @media (max-width: 640px) {
+    .content-upgrade__container {
+      flex-direction: column;
+    }
+    
+    .content-upgrade__modal-content {
+      padding: 24px;
+    }
+  }
+</style>
